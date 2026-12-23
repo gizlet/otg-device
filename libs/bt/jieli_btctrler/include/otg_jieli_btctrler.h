@@ -16,6 +16,11 @@
 extern "C" {
 #endif
 
+/* WL82 btctrler.a's hci_h4_download_data() asserts (size < 255) for HCI
+ * commands, so 254 bytes is the largest command accepted without tripping the
+ * SDK assertion. */
+#define OTG_JIELI_BTCTRLER_MAX_CMD_LEN 254u
+
 h2_pal_result_t otg_jieli_btctrler_start(const otg_hci_sink_t* sink,
                                          const otg_hci_port_t** out_port);
 

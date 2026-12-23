@@ -84,8 +84,9 @@ static h2_pal_result_t jieli_btctrler_send(void* user, otg_hci_type_t type,
 
   if (type == OTG_HCI_COMMAND) {
     /* WL82 btctrler.a's hci_h4_download_data() asserts (size < 255) for HCI
-     * commands; reject oversized commands here instead of crashing/resetting. */
-    if (len < OTG_HCI_COMMAND_HEADER_LEN || len >= 255u) {
+     * commands; EP0 enforces the same ceiling and this guard protects direct
+     * callers from tripping the SDK assertion. */
+    if (!otg_usb_bth_cmd_len_valid(len, OTG_JIELI_BTCTRLER_MAX_CMD_LEN)) {
       return H2_PAL_ERR_INVALID_ARG;
     }
     handler((int)OTG_HCI_COMMAND, data, (int)len);

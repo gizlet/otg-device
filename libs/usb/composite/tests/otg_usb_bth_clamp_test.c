@@ -143,10 +143,26 @@ static void test_classic_acl_fragmentation(void) {
   CHECK(cap.count == 0u);
 }
 
+static void test_cmd_len_boundary(void) {
+  /* WL82 btctrler.a asserts command length < 255 (max 254 bytes). */
+  CHECK(!otg_usb_bth_cmd_len_valid(0u, 254u));
+  CHECK(!otg_usb_bth_cmd_len_valid(2u, 254u));
+  CHECK(otg_usb_bth_cmd_len_valid(3u, 254u));
+  CHECK(otg_usb_bth_cmd_len_valid(254u, 254u));
+  CHECK(!otg_usb_bth_cmd_len_valid(255u, 254u));
+  CHECK(!otg_usb_bth_cmd_len_valid(258u, 254u));
+
+  /* Default (0) permits full HCI command ceiling (3 + 255 = 258 bytes). */
+  CHECK(otg_usb_bth_cmd_len_valid(255u, 0u));
+  CHECK(otg_usb_bth_cmd_len_valid(258u, 0u));
+  CHECK(!otg_usb_bth_cmd_len_valid(259u, 0u));
+}
+
 int main(void) {
   test_read_buffer_size_clamp();
   test_le_read_buffer_size_and_passthrough();
   test_classic_acl_fragmentation();
+  test_cmd_len_boundary();
   if (failures != 0) {
     fprintf(stderr, "%d check(s) failed\n", failures);
     return EXIT_FAILURE;

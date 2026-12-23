@@ -28,6 +28,9 @@ typedef struct otg_jieli_husb_combo_config {
   uint8_t usb_id; /* Hardware USB controller (1 = HUSB on AC7912 dongle). */
   uint8_t ecm_mac[6];
   const char* serial;
+  /* Maximum HCI Command length accepted on EP0 (0 = OTG_HCI_PACKET_MAX).
+   * Transfers exceeding this limit are STALLed on EP0 before acknowledgement. */
+  uint16_t max_hci_cmd_len;
   const otg_hci_sink_t* hci_sink;
   /* Optional task-context backpressure probe: when non-NULL and returning
    * false, otg_usb_rx holds packets and leaves EP2 Bulk OUT NAKing until

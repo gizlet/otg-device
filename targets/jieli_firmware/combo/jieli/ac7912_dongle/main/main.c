@@ -100,6 +100,7 @@ void app_main(void) {
   otg_jieli_husb_combo_config_t usb_cfg = {
       .usb_id = (uint8_t)OTG_AC7912_DONGLE_USB_ID,
       .serial = serial,
+      .max_hci_cmd_len = OTG_JIELI_BTCTRLER_MAX_CMD_LEN,
       .hci_sink = otg_combo_bt_host_sink(&s_app),
       .hci_can_accept = hci_can_accept_cb,
       .net_sink = otg_combo_net_host_sink(&s_app),

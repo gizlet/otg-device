@@ -9,6 +9,7 @@
 #include "usb_config.h"
 
 #include "otg_jieli_husb_combo.h"
+#include "otg_usb_bth_clamp.h"
 #include "otg_usb_combo_desc.h"
 #include "otg_usb_ecm_frame.h"
 #include "otg_usb_hci_rx.h"
@@ -560,9 +561,8 @@ static u32 combo_setup_rx(struct usb_device_t* usb_device,
   s_ep0_rx_got = 0u;
 
   if (kind == EP0_RX_BTH_CMD) {
-    if (total >= OTG_HCI_COMMAND_HEADER_LEN &&
-        total == (uint16_t)(OTG_HCI_COMMAND_HEADER_LEN + s_ep0_rx_buf[2]) &&
-        total <= OTG_HCI_PACKET_MAX) {
+    if (otg_usb_bth_cmd_len_valid(total, s_cfg.max_hci_cmd_len) &&
+        total == (uint16_t)(OTG_HCI_COMMAND_HEADER_LEN + s_ep0_rx_buf[2])) {
       cmd_rx_ring_push_isr(s_ep0_rx_buf, total);
     }
   } else if (kind == EP0_RX_UAC_MUTE) {
@@ -723,8 +723,7 @@ static u32 combo_setup_hook(struct usb_device_t* usb_device,
       ((req->bRequestType == 0x20u && req->wIndex == 0x0000u) ||
        (req->bRequestType == 0x21u &&
         LOBYTE(req->wIndex) == OTG_USB_ITF_BTH_PRIMARY))) {
-    if (req->wLength < OTG_HCI_COMMAND_HEADER_LEN ||
-        req->wLength > OTG_HCI_COMMAND_HEADER_LEN + 255u ||
+    if (!otg_usb_bth_cmd_len_valid(req->wLength, s_cfg.max_hci_cmd_len) ||
         !cmd_rx_ring_has_space_isr()) {
       usb_set_setup_phase(usb_device, USB_EP0_SET_STALL);
       return 1u;

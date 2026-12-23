@@ -97,3 +97,11 @@ bool otg_usb_bth_fragment_acl(const uint8_t* packet, size_t len,
   }
   return true;
 }
+
+bool otg_usb_bth_cmd_len_valid(size_t len, size_t max_cmd_len) {
+  size_t limit = max_cmd_len;
+  if (limit == 0u || limit > OTG_HCI_PACKET_MAX) {
+    limit = OTG_HCI_PACKET_MAX;
+  }
+  return len >= OTG_HCI_COMMAND_HEADER_LEN && len <= limit;
+}

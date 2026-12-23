@@ -86,6 +86,7 @@ jieli_firmware(
     name = "firmware",
     srcs = [
         "main/main.c",
+        "//boards/jieli/ac7912_dongle/ac7912/layouts/standalone:sdk_abi.ld",
     ],
     board = "ac7912_dongle",
     graph = [

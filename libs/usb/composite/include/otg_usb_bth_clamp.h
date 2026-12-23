@@ -51,6 +51,14 @@ bool otg_usb_bth_fragment_acl(const uint8_t* packet, size_t len,
                               uint16_t max_payload,
                               otg_usb_bth_acl_frag_cb_t emit, void* user);
 
+/**
+ * Validate an HCI Command transfer length against the HCI header minimum (3)
+ * and a controller-specific maximum @p max_cmd_len (clamped to
+ * OTG_HCI_PACKET_MAX). Rejecting oversized commands at USB EP0 prevents the
+ * host from acknowledging a command that the controller transport must drop.
+ */
+bool otg_usb_bth_cmd_len_valid(size_t len, size_t max_cmd_len);
+
 #ifdef __cplusplus
 }
 #endif
