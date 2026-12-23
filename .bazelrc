@@ -33,6 +33,17 @@ build:esp32s3 --config=esp
 build:esp32s3 --define=h2_firmware_target=esp32s3
 build:esp32s3 --platforms=@gizos//tools/bazel/platforms:esp32s3
 
+# JieLi AC791N (wl82) firmware. Requires JIELI_TOOLCHAIN_ROOT,
+# JIELI_POSTBUILD_ROOT, and JIELI_AC791N_SDK_PATH for the pinned SDK.
+build:jieli --repo_env=JIELI_TOOLCHAIN_ROOT
+build:jieli --repo_env=JIELI_POSTBUILD_ROOT
+build:jieli --repo_env=GIZMOTH_X86_64_TRANSLATION
+build:jieli --repo_env=QEMU_LD_PREFIX
+build:ac791n --config=jieli
+build:ac791n --define=h2_firmware_target=ac791n
+build:ac791n --platforms=@gizos//tools/bazel/platforms:ac791n
+build:ac791n --repo_env=JIELI_AC791N_SDK_PATH
+
 test --build_tests_only
 test --test_output=errors
 

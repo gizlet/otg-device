@@ -8,9 +8,13 @@ bazel_dep(name = "rules_cc", version = "0.2.17")
 bazel_dep(name = "rules_python", version = "2.2.0")
 
 # Pin GizOS to one reviewed revision; bump it deliberately.
+# Patch native_component.bzl so external-repo include_roots resolve under the
+# declaring repository's workspace_root (matching component_directory).
 git_override(
     module_name = "gizos",
     commit = "396defd8145639bcccdf0369a72ffddc49825369",
+    patch_strip = 1,
+    patches = ["//third_party/gizos_patch:native_component_include_roots.patch"],
     remote = "https://github.com/GizClaw/gizos.git",
 )
 
@@ -47,3 +51,12 @@ esp32s3_cc = use_extension(
 use_repo(esp32s3_cc, "gizos_esp32s3_cc_toolchain")
 
 register_toolchains("@gizos_esp32s3_cc_toolchain//:toolchain")
+
+# JieLi pi32v2 cross toolchain located from JIELI_TOOLCHAIN_ROOT.
+local_embedded_cc = use_extension(
+    "@gizos//tools/bazel/toolchains/local_embedded_cc:repositories.bzl",
+    "local_embedded_cc_toolchains",
+)
+use_repo(local_embedded_cc, "gizos_jieli_pi32v2_cc_toolchain")
+
+register_toolchains("@gizos_jieli_pi32v2_cc_toolchain//:toolchain")

@@ -1,0 +1,15 @@
+--- a/tools/bazel/firmware/native_component.bzl
++++ b/tools/bazel/firmware/native_component.bzl
+@@ -57,7 +57,11 @@ native_components_aspect = aspect(
+ def _firmware_native_component_impl(ctx):
+     transitive = []
+     components = []
+-    include_roots = {root: True for root in ctx.attr.include_roots}
++    include_roots = {}
++    for root in ctx.attr.include_roots:
++        if ctx.label.workspace_root and not root.startswith("external/") and not root.startswith("bazel-out/"):
++            root = ctx.label.workspace_root + "/" + root
++        include_roots[root] = True
+     for header in ctx.files.hdrs:
+         include_roots[header.dirname] = True
+     for dependency in ctx.attr.deps:

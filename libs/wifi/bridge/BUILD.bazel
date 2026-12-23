@@ -1,0 +1,27 @@
+load("@gizos//tools/bazel/platforms:compatibility.bzl", "HOST_TOOL_COMPATIBILITY")
+load("@gizos//tools/bazel/toolchains:cc_options.bzl", "H2_C11_OPTS", "H2_WARNING_COPTS")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "bridge",
+    srcs = ["src/otg_wifi_bridge.c"],
+    hdrs = ["include/otg_wifi_bridge.h"],
+    conlyopts = H2_C11_OPTS,
+    copts = H2_WARNING_COPTS,
+    includes = ["include"],
+    deps = [
+        "//libs/usb/composite",
+        "@gizos//pal",
+    ],
+)
+
+cc_test(
+    name = "bridge_test",
+    srcs = ["tests/otg_wifi_bridge_test.c"],
+    conlyopts = H2_C11_OPTS,
+    copts = H2_WARNING_COPTS,
+    target_compatible_with = HOST_TOOL_COMPATIBILITY,
+    deps = [":bridge"],
+)

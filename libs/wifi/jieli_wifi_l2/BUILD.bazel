@@ -1,0 +1,23 @@
+load("@gizos//tools/bazel/firmware:native_component.bzl", "firmware_native_component")
+
+package(default_visibility = ["//visibility:public"])
+
+AC791N_COMPATIBILITY = select({
+    "@gizos//tools/bazel/platforms:ci_graph": [],
+    "@gizos//tools/bazel/platforms:is_ac791n": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+firmware_native_component(
+    name = "jieli_wifi_l2",
+    srcs = ["src/otg_jieli_wifi_l2.c"],
+    hdrs = ["include/otg_jieli_wifi_l2.h"],
+    component_name = "otg_jieli_wifi_l2",
+    include_roots = ["libs/wifi/jieli_wifi_l2/include"],
+    tags = ["manual"],
+    target_compatible_with = AC791N_COMPATIBILITY,
+    deps = [
+        "//libs/wifi/bridge",
+        "@gizos//pal:pal_header_files",
+    ],
+)
