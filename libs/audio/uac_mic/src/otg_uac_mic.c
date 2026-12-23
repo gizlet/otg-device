@@ -167,6 +167,34 @@ size_t otg_uac_mic_pull_frame(otg_uac_mic_t* mic, void* out_bytes,
   return out_len;
 }
 
+size_t otg_uac_mic_available(const otg_uac_mic_t* mic) {
+  if (mic == NULL) return 0u;
+  const uint32_t w = atomic_load_u32(&mic->write_idx);
+  const uint32_t r = atomic_load_u32(&mic->read_idx);
+  return (size_t)(w - r);
+}
+
+size_t otg_uac_mic_async_frame_samples(const otg_uac_mic_t* mic,
+                                       size_t nominal_samples,
+                                       size_t min_samples, size_t max_samples) {
+  if (min_samples > nominal_samples) min_samples = nominal_samples;
+  if (max_samples < nominal_samples) max_samples = nominal_samples;
+  if (mic == NULL) return nominal_samples;
+
+  const size_t avail = otg_uac_mic_available(mic);
+  if (avail > OTG_UAC_MIC_HIGH_WATERMARK) return max_samples;
+  if (avail < OTG_UAC_MIC_LOW_WATERMARK) return min_samples;
+  return nominal_samples;
+}
+
+size_t otg_uac_mic_pull_async_frame(otg_uac_mic_t* mic, void* out_bytes,
+                                    size_t nominal_samples, size_t min_samples,
+                                    size_t max_samples) {
+  const size_t count = otg_uac_mic_async_frame_samples(
+      mic, nominal_samples, min_samples, max_samples);
+  return otg_uac_mic_pull_frame(mic, out_bytes, count);
+}
+
 otg_uac_mic_stats_t otg_uac_mic_stats(const otg_uac_mic_t* mic) {
   otg_uac_mic_stats_t stats;
   memset(&stats, 0, sizeof(stats));

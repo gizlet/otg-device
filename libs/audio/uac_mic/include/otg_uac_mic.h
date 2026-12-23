@@ -5,11 +5,13 @@
  * Lock-free SPSC S16LE mono PCM ring buffer and UAC 1.0 gain/mute state.
  *
  * Producer: audio capture task pushes S16LE samples from the microphone ADC.
- * Consumer: USB isochronous IN callback pulls one 1 ms frame (32 bytes at
- * 16 kHz mono) without ever blocking or taking a mutex, so it is safe to call
- * directly from USB ISR context.
+ * Consumer: USB asynchronous isochronous IN callback pulls one 1 ms frame
+ * (nominally 16 samples = 32 bytes at 16 kHz mono, flexing +/-1 sample per ms
+ * based on ring occupancy to track ADC vs. USB SOF clock drift) without ever
+ * blocking or taking a mutex, so it is safe to call directly from USB ISR
+ * context.
  *
- * Buffer size is a power-of-two sample count (4096 samples = 256 ms at 16 kHz)
+ * Buffer size is a power-of-two sample count (2048 samples = 128 ms at 16 kHz)
  * so modulo wraps with a bitmask and whole-sample alignment is guaranteed.
  */
 
@@ -24,6 +26,11 @@ extern "C" {
 /* 2048 samples = 4096 bytes = 128 ms of 16 kHz 16-bit mono PCM. */
 #define OTG_UAC_MIC_RING_SAMPLES 2048u
 #define OTG_UAC_MIC_RING_MASK (OTG_UAC_MIC_RING_SAMPLES - 1u)
+
+/* Occupancy deadband for asynchronous USB ISO IN rate matching (centered around
+ * 512 samples = 32 ms, wide enough to absorb 10 ms / 160-sample ADC bursts). */
+#define OTG_UAC_MIC_LOW_WATERMARK 256u
+#define OTG_UAC_MIC_HIGH_WATERMARK 768u
 
 /* UAC 1.0 Feature Unit volume range in 1/256 dB signed Q8.8 fixed-point:
  *   min = -30.0 dB (-7680), max = +12.0 dB (+3072), res = 1.0 dB (256),
@@ -86,6 +93,30 @@ size_t otg_uac_mic_push_pcm(otg_uac_mic_t* mic, const void* pcm_bytes,
  */
 size_t otg_uac_mic_pull_frame(otg_uac_mic_t* mic, void* out_bytes,
                               size_t sample_count);
+
+/**
+ * Choose the next asynchronous USB ISO IN packet length (in samples) from the
+ * current ring occupancy:
+ *   - occupancy > OTG_UAC_MIC_HIGH_WATERMARK -> @p max_samples (drain faster)
+ *   - occupancy < OTG_UAC_MIC_LOW_WATERMARK  -> @p min_samples (drain slower)
+ *   - otherwise                              -> @p nominal_samples
+ */
+size_t otg_uac_mic_async_frame_samples(const otg_uac_mic_t* mic,
+                                       size_t nominal_samples,
+                                       size_t min_samples, size_t max_samples);
+
+/**
+ * Consumer (USB asynchronous ISO IN ISR): pull an occupancy-adapted frame of
+ * between @p min_samples and @p max_samples S16LE samples so ADC vs. USB SOF
+ * clock drift cannot accumulate into overrun or underrun.
+ * Returns byte count written (2 * chosen_samples).
+ */
+size_t otg_uac_mic_pull_async_frame(otg_uac_mic_t* mic, void* out_bytes,
+                                    size_t nominal_samples, size_t min_samples,
+                                    size_t max_samples);
+
+/** Current buffered sample count (approximate snapshot). */
+size_t otg_uac_mic_available(const otg_uac_mic_t* mic);
 
 /** Snapshot of counters. */
 otg_uac_mic_stats_t otg_uac_mic_stats(const otg_uac_mic_t* mic);

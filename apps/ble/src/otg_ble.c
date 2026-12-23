@@ -324,3 +324,11 @@ otg_ble_stats_t otg_ble_stats(otg_ble_t* app) {
   unlock(app);
   return stats;
 }
+
+size_t otg_ble_to_controller_free(otg_ble_t* app) {
+  if (app == NULL) return 0u;
+  lock(app);
+  size_t free_slots = app->to_controller.capacity - app->to_controller.count;
+  unlock(app);
+  return free_slots;
+}

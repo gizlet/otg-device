@@ -140,6 +140,9 @@ void otg_ble_run(otg_ble_t* app);
 /** Snapshot of packet counters. */
 otg_ble_stats_t otg_ble_stats(otg_ble_t* app);
 
+/** Free slots currently available in the host -> controller queue. */
+size_t otg_ble_to_controller_free(otg_ble_t* app);
+
 #ifdef __cplusplus
 }
 #endif

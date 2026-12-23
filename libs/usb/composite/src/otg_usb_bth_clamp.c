@@ -1,9 +1,17 @@
 #include "otg_usb_bth_clamp.h"
 
+#include "otg_hci.h"
+
+#include <string.h>
+
 #define HCI_EVT_COMMAND_COMPLETE 0x0Eu
 #define HCI_OPC_READ_BUFFER_SIZE 0x1005u
 #define HCI_OPC_LE_READ_BUFFER_SIZE 0x2002u
 #define HCI_OPC_LE_READ_BUFFER_SIZE_V2 0x2060u
+
+/* HCI ACL header PB flag mask (bits 13:12) and Continuing Fragment (0b01). */
+#define HCI_ACL_PB_MASK 0x3000u
+#define HCI_ACL_PB_CONTINUING 0x1000u
 
 static uint16_t read_le16(const uint8_t* p) {
   return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
@@ -47,4 +55,45 @@ bool otg_usb_bth_clamp_event(uint8_t* event, size_t len,
     }
   }
   return changed;
+}
+
+bool otg_usb_bth_fragment_acl(const uint8_t* packet, size_t len,
+                              uint16_t max_payload,
+                              otg_usb_bth_acl_frag_cb_t emit, void* user) {
+  if (packet == NULL || len < OTG_HCI_ACL_HEADER_LEN || max_payload == 0u ||
+      max_payload > OTG_HCI_ACL_PAYLOAD_MAX) {
+    return false;
+  }
+
+  const uint16_t payload_len = read_le16(packet + 2u);
+  if ((size_t)payload_len + OTG_HCI_ACL_HEADER_LEN != len) {
+    return false;
+  }
+
+  if (payload_len <= max_payload) {
+    if (emit != NULL) {
+      emit(user, packet, len);
+    }
+    return true;
+  }
+
+  const uint16_t first_hdr = read_le16(packet);
+  const uint16_t cont_hdr =
+      (uint16_t)((first_hdr & ~HCI_ACL_PB_MASK) | HCI_ACL_PB_CONTINUING);
+
+  uint8_t frag[OTG_HCI_PACKET_MAX];
+  size_t off = 0u;
+  while (off < payload_len) {
+    size_t chunk = (size_t)payload_len - off;
+    if (chunk > max_payload) chunk = max_payload;
+    write_le16(frag, off == 0u ? first_hdr : cont_hdr);
+    write_le16(frag + 2u, (uint16_t)chunk);
+    memcpy(frag + OTG_HCI_ACL_HEADER_LEN,
+           packet + OTG_HCI_ACL_HEADER_LEN + off, chunk);
+    if (emit != NULL) {
+      emit(user, frag, OTG_HCI_ACL_HEADER_LEN + chunk);
+    }
+    off += chunk;
+  }
+  return true;
 }

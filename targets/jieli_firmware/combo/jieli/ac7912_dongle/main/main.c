@@ -34,6 +34,14 @@ static void on_mic_streaming_isr(void* user, bool active) {
   otg_jieli_amic_request_streaming(active);
 }
 
+static bool hci_can_accept_cb(void* user, otg_hci_type_t type) {
+  (void)user;
+  size_t free_slots = otg_ble_to_controller_free(&s_app.ble);
+  /* Reserve one slot for EP0 HCI commands (such as HCI_Reset) even under a
+   * full-credit ACL burst so USB EP2 backpressure triggers before dropping. */
+  return type == OTG_HCI_COMMAND ? (free_slots >= 1u) : (free_slots >= 2u);
+}
+
 static void hci_task(void* user) {
   (void)user;
   otg_combo_run_hci(&s_app);
@@ -93,6 +101,7 @@ void app_main(void) {
       .usb_id = (uint8_t)OTG_AC7912_DONGLE_USB_ID,
       .serial = serial,
       .hci_sink = otg_combo_bt_host_sink(&s_app),
+      .hci_can_accept = hci_can_accept_cb,
       .net_sink = otg_combo_net_host_sink(&s_app),
       .mic = otg_combo_mic(&s_app),
       .on_mic_streaming = on_mic_streaming_isr,

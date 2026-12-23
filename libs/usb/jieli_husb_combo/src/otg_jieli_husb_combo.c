@@ -11,6 +11,7 @@
 #include "otg_jieli_husb_combo.h"
 #include "otg_usb_combo_desc.h"
 #include "otg_usb_ecm_frame.h"
+#include "otg_usb_hci_rx.h"
 
 #include <string.h>
 
@@ -34,14 +35,14 @@
 #define EP_BTH_ACLIN 4u
 
 /* IRQ-to-task deferred RX ring capacities (powers of two). */
-#define USB_HCI_RX_RING_DEPTH 8u
+#define USB_CMD_RX_RING_DEPTH 4u
 #define USB_ECM_RX_RING_DEPTH 8u
 
-typedef struct usb_hci_rx_slot {
-  uint8_t type;
+typedef struct usb_cmd_rx_slot {
+  uint32_t gen;
   uint16_t len;
   uint8_t data[OTG_HCI_PACKET_MAX];
-} usb_hci_rx_slot_t;
+} usb_cmd_rx_slot_t;
 
 typedef struct usb_ecm_rx_slot {
   uint16_t len;
@@ -109,14 +110,19 @@ static uint16_t s_ep0_rx_expected;
 static uint16_t s_ep0_rx_got;
 static ep0_rx_kind_t s_ep0_rx_kind;
 
-/* ISR-only USB bulk OUT reassemblers. */
-static otg_hci_acl_reassembler_t s_acl_rx;
+/* ISR-only USB CDC-ECM bulk OUT reassembler. */
 static otg_usb_ecm_rx_t s_ecm_rx;
 
+/* Backpressured HCI Bulk OUT RX state (owned exclusively by usb_rx_task). */
+static otg_usb_hci_rx_t s_hci_rx;
+static u8 s_ep2_task_buf[OTG_USB_HCI_RX_BULK_MAX];
+static uint32_t s_ep2_rx_pending;
+static uint32_t s_hci_reset_gen;
+
 /* Lock-free SPSC rings from USB ISR (single producer) -> usb_rx_task (consumer). */
-static usb_hci_rx_slot_t s_hci_rx_ring[USB_HCI_RX_RING_DEPTH];
-static uint32_t s_hci_rx_w;
-static uint32_t s_hci_rx_r;
+static usb_cmd_rx_slot_t s_cmd_rx_ring[USB_CMD_RX_RING_DEPTH];
+static uint32_t s_cmd_rx_w;
+static uint32_t s_cmd_rx_r;
 
 static usb_ecm_rx_slot_t s_ecm_rx_ring[USB_ECM_RX_RING_DEPTH];
 static uint32_t s_ecm_rx_w;
@@ -131,17 +137,22 @@ static otg_usb_speed_t current_bus_speed(const usb_dev id) {
                                        : OTG_USB_SPEED_FULL;
 }
 
-static void hci_rx_ring_push_isr(otg_hci_type_t type, const uint8_t* data,
-                                 size_t len) {
+static bool cmd_rx_ring_has_space_isr(void) {
+  uint32_t w = __atomic_load_n(&s_cmd_rx_w, __ATOMIC_RELAXED);
+  uint32_t r = __atomic_load_n(&s_cmd_rx_r, __ATOMIC_ACQUIRE);
+  return (w - r) < USB_CMD_RX_RING_DEPTH;
+}
+
+static void cmd_rx_ring_push_isr(const uint8_t* data, size_t len) {
   if (data == NULL || len == 0u || len > OTG_HCI_PACKET_MAX) return;
-  uint32_t w = __atomic_load_n(&s_hci_rx_w, __ATOMIC_RELAXED);
-  uint32_t r = __atomic_load_n(&s_hci_rx_r, __ATOMIC_ACQUIRE);
-  if (w - r >= USB_HCI_RX_RING_DEPTH) return;
-  usb_hci_rx_slot_t* slot = &s_hci_rx_ring[w & (USB_HCI_RX_RING_DEPTH - 1u)];
-  slot->type = (uint8_t)type;
+  uint32_t w = __atomic_load_n(&s_cmd_rx_w, __ATOMIC_RELAXED);
+  uint32_t r = __atomic_load_n(&s_cmd_rx_r, __ATOMIC_ACQUIRE);
+  if (w - r >= USB_CMD_RX_RING_DEPTH) return;
+  usb_cmd_rx_slot_t* slot = &s_cmd_rx_ring[w & (USB_CMD_RX_RING_DEPTH - 1u)];
+  slot->gen = __atomic_load_n(&s_hci_reset_gen, __ATOMIC_ACQUIRE);
   slot->len = (uint16_t)len;
   memcpy(slot->data, data, len);
-  __atomic_store_n(&s_hci_rx_w, w + 1u, __ATOMIC_RELEASE);
+  __atomic_store_n(&s_cmd_rx_w, w + 1u, __ATOMIC_RELEASE);
   (void)os_sem_post(&s_usb_rx_sem);
 }
 
@@ -160,18 +171,6 @@ static void ecm_rx_ring_push_isr(void* user, const uint8_t* frame, size_t len) {
   __atomic_store_n(&s_ecm_rx_w, w + 1u, __ATOMIC_RELEASE);
   (void)os_sem_post(&s_usb_rx_sem);
 }
-
-static void acl_reassembled_isr(void* user, otg_hci_type_t type,
-                                const uint8_t* data, size_t len) {
-  (void)user;
-  hci_rx_ring_push_isr(type, data, len);
-}
-
-static const otg_hci_sink_t s_isr_acl_sink = {
-    .user = NULL,
-    .receive = acl_reassembled_isr,
-    .writable = NULL,
-};
 
 /* ---- TX engine (non-blocking chunked DMA via TX-done ISR) --------------- */
 
@@ -346,13 +345,15 @@ static void ep1_rx_isr(struct usb_device_t* usb_device, u32 ep) {
 static void ep2_rx_isr(struct usb_device_t* usb_device, u32 ep) {
   (void)ep;
   const usb_dev id = usb_device2id(usb_device);
-  uint16_t mps = otg_usb_combo_bulk_mps(current_bus_speed(id));
-  u8 pkt[512];
-  u32 n = usb_g_bulk_read(id, EP_BTH_EVT_ACLOUT, pkt, mps, 0);
-  if (n > mps) n = mps;
-  if (n > 0u) {
-    otg_hci_acl_feed(&s_acl_rx, pkt, (size_t)n, &s_isr_acl_sink);
+  if ((usb_read_rxcsr(id, EP_BTH_EVT_ACLOUT) & RXCSRP_RxPktRdy) == 0u) {
+    return;
   }
+  /* Leave the packet inside the MUSB RX FIFO and mask EP2 RX interrupts so
+   * hardware NAKs further Bulk OUT tokens until usb_rx_task has space and
+   * consumes the transfer without dropping acknowledged HCI ACL packets. */
+  usb_clr_intr_rxe(id, EP_BTH_EVT_ACLOUT);
+  __atomic_store_n(&s_ep2_rx_pending, 1u, __ATOMIC_RELEASE);
+  (void)os_sem_post(&s_usb_rx_sem);
 }
 
 /* ---- UAC 1.0 Mic ISO IN ISR (EP3 IN) ------------------------------------ */
@@ -362,10 +363,17 @@ static void ep3_mic_iso_tx_isr(struct usb_device_t* usb_device, u32 ep) {
   const usb_dev id = usb_device2id(usb_device);
   if (__atomic_load_n(&s_uac_alt, __ATOMIC_ACQUIRE) == 0u) return;
 
+  const size_t nominal = OTG_USB_UAC_SAMPLE_RATE_HZ / 1000u;
+  const size_t max_samples =
+      OTG_USB_UAC_MAX_PACKET_SIZE / (OTG_USB_UAC_BITS_PER_SAMPLE / 8u);
+  const size_t min_samples = nominal > 1u ? (nominal - 1u) : nominal;
+  const size_t high_samples =
+      (nominal + 1u) <= max_samples ? (nominal + 1u) : max_samples;
+
   size_t bytes = OTG_USB_UAC_NOMINAL_FRAME_BYTES;
   if (s_cfg.mic != NULL) {
-    bytes = otg_uac_mic_pull_frame(s_cfg.mic, s_ep3_tx_dma,
-                                   OTG_USB_UAC_SAMPLE_RATE_HZ / 1000u);
+    bytes = otg_uac_mic_pull_async_frame(s_cfg.mic, s_ep3_tx_dma, nominal,
+                                         min_samples, high_samples);
   } else {
     memset(s_ep3_tx_dma, 0, bytes);
   }
@@ -386,7 +394,8 @@ static void configure_bth_endpoints(const usb_dev id, otg_usb_speed_t speed) {
   s_ep4_tx.mps = bulk_mps;
   tx_state_reset_locked(&s_ep2_tx);
   tx_state_reset_locked(&s_ep4_tx);
-  otg_hci_acl_reset(&s_acl_rx);
+  __atomic_fetch_add(&s_hci_reset_gen, 1u, __ATOMIC_ACQ_REL);
+  __atomic_store_n(&s_ep2_rx_pending, 0u, __ATOMIC_RELEASE);
   spin_release(&s_usb_lock);
   local_irq_restore(flags);
 
@@ -403,6 +412,7 @@ static void configure_bth_endpoints(const usb_dev id, otg_usb_speed_t speed) {
   usb_g_ep_config(id, EP_BTH_ACLIN | USB_DIR_IN, USB_ENDPOINT_XFER_BULK, 1,
                   s_ep4_tx_dma, bulk_mps);
   usb_enable_ep(id, EP_BTH_ACLIN);
+  (void)os_sem_post(&s_usb_rx_sem);
 }
 
 static void set_ecm_alt(const usb_dev id, uint8_t alt) {
@@ -482,24 +492,27 @@ static void teardown_all_endpoints(struct usb_device_t* usb_device) {
   set_uac_alt(usb_device, 0u);
   set_ecm_alt(id, 0u);
 
+  usb_clr_intr_txe(id, EP_BTH_EVT_ACLOUT);
+  usb_clr_intr_rxe(id, EP_BTH_EVT_ACLOUT);
+  usb_clr_intr_txe(id, EP_BTH_ACLIN);
+
   unsigned flags;
   local_irq_save(flags);
   spin_acquire(&s_usb_lock);
   __atomic_store_n(&s_configured, 0u, __ATOMIC_RELEASE);
   tx_state_reset_locked(&s_ep2_tx);
   tx_state_reset_locked(&s_ep4_tx);
-  otg_hci_acl_reset(&s_acl_rx);
+  __atomic_fetch_add(&s_hci_reset_gen, 1u, __ATOMIC_ACQ_REL);
+  __atomic_store_n(&s_ep2_rx_pending, 0u, __ATOMIC_RELEASE);
   spin_release(&s_usb_lock);
   local_irq_restore(flags);
 
-  usb_clr_intr_txe(id, EP_BTH_EVT_ACLOUT);
-  usb_clr_intr_rxe(id, EP_BTH_EVT_ACLOUT);
-  usb_clr_intr_txe(id, EP_BTH_ACLIN);
   usb_g_set_intr_hander(id, EP_BTH_EVT_ACLOUT | USB_DIR_IN, NULL);
   usb_g_set_intr_hander(id, EP_BTH_EVT_ACLOUT | USB_DIR_OUT, NULL);
   usb_g_set_intr_hander(id, EP_BTH_ACLIN | USB_DIR_IN, NULL);
   usb_disable_ep(id, EP_BTH_EVT_ACLOUT);
   usb_disable_ep(id, EP_BTH_ACLIN);
+  (void)os_sem_post(&s_usb_rx_sem);
 }
 
 static void combo_bus_reset(struct usb_device_t* usb_device, u32 itf) {
@@ -550,7 +563,7 @@ static u32 combo_setup_rx(struct usb_device_t* usb_device,
     if (total >= OTG_HCI_COMMAND_HEADER_LEN &&
         total == (uint16_t)(OTG_HCI_COMMAND_HEADER_LEN + s_ep0_rx_buf[2]) &&
         total <= OTG_HCI_PACKET_MAX) {
-      hci_rx_ring_push_isr(OTG_HCI_COMMAND, s_ep0_rx_buf, total);
+      cmd_rx_ring_push_isr(s_ep0_rx_buf, total);
     }
   } else if (kind == EP0_RX_UAC_MUTE) {
     if (total >= 1u && s_cfg.mic != NULL) {
@@ -711,7 +724,8 @@ static u32 combo_setup_hook(struct usb_device_t* usb_device,
        (req->bRequestType == 0x21u &&
         LOBYTE(req->wIndex) == OTG_USB_ITF_BTH_PRIMARY))) {
     if (req->wLength < OTG_HCI_COMMAND_HEADER_LEN ||
-        req->wLength > OTG_HCI_COMMAND_HEADER_LEN + 255u) {
+        req->wLength > OTG_HCI_COMMAND_HEADER_LEN + 255u ||
+        !cmd_rx_ring_has_space_isr()) {
       usb_set_setup_phase(usb_device, USB_EP0_SET_STALL);
       return 1u;
     }
@@ -850,23 +864,114 @@ static u32 combo_setup_hook(struct usb_device_t* usb_device,
 
 /* ---- Deferred task draining USB RX rings into PAL-locked sinks ---------- */
 
+static bool hci_sink_can_accept(otg_hci_type_t type) {
+  return s_cfg.hci_can_accept == NULL || s_cfg.hci_can_accept(s_cfg.user, type);
+}
+
+static bool drain_hci_acl_to_sink(void) {
+  bool resumed = false;
+  otg_usb_hci_rx_slot_t slot;
+  while (otg_usb_hci_rx_count(&s_hci_rx) > 0u) {
+    if (!hci_sink_can_accept(OTG_HCI_ACL)) break;
+    bool step_resume = false;
+    if (!otg_usb_hci_rx_pop(&s_hci_rx, &slot, &step_resume)) break;
+    if (step_resume) resumed = true;
+    if (s_cfg.hci_sink != NULL && s_cfg.hci_sink->receive != NULL) {
+      s_cfg.hci_sink->receive(s_cfg.hci_sink->user, (otg_hci_type_t)slot.type,
+                              slot.data, slot.len);
+    }
+  }
+  return resumed;
+}
+
 static void usb_rx_task(void* arg) {
   (void)arg;
-  for (;;) {
-    (void)os_sem_pend(&s_usb_rx_sem, 10);
+  uint32_t seen_hci_gen = __atomic_load_n(&s_hci_reset_gen, __ATOMIC_ACQUIRE);
 
+  for (;;) {
+    bool backpressured =
+        otg_usb_hci_rx_count(&s_hci_rx) > 0u || s_hci_rx.bulk_paused ||
+        (__atomic_load_n(&s_cmd_rx_r, __ATOMIC_RELAXED) !=
+         __atomic_load_n(&s_cmd_rx_w, __ATOMIC_ACQUIRE));
+    (void)os_sem_pend(&s_usb_rx_sem, backpressured ? 1 : 10);
+
+    uint32_t cur_gen = __atomic_load_n(&s_hci_reset_gen, __ATOMIC_ACQUIRE);
+    if (cur_gen != seen_hci_gen) {
+      otg_usb_hci_rx_reset(&s_hci_rx);
+      seen_hci_gen = cur_gen;
+    }
+
+    /* 1. Deliver EP0 HCI commands first so HCI_Reset can always recover. */
     for (;;) {
-      uint32_t r = __atomic_load_n(&s_hci_rx_r, __ATOMIC_RELAXED);
-      uint32_t w = __atomic_load_n(&s_hci_rx_w, __ATOMIC_ACQUIRE);
+      uint32_t r = __atomic_load_n(&s_cmd_rx_r, __ATOMIC_RELAXED);
+      uint32_t w = __atomic_load_n(&s_cmd_rx_w, __ATOMIC_ACQUIRE);
       if (r == w) break;
-      const usb_hci_rx_slot_t* slot =
-          &s_hci_rx_ring[r & (USB_HCI_RX_RING_DEPTH - 1u)];
-      if (s_cfg.hci_sink != NULL && s_cfg.hci_sink->receive != NULL) {
-        s_cfg.hci_sink->receive(s_cfg.hci_sink->user,
-                                (otg_hci_type_t)slot->type, slot->data,
-                                slot->len);
+      const usb_cmd_rx_slot_t* slot =
+          &s_cmd_rx_ring[r & (USB_CMD_RX_RING_DEPTH - 1u)];
+      if (slot->gen == cur_gen) {
+        if (!hci_sink_can_accept(OTG_HCI_COMMAND)) break;
+        if (s_cfg.hci_sink != NULL && s_cfg.hci_sink->receive != NULL) {
+          s_cfg.hci_sink->receive(s_cfg.hci_sink->user, OTG_HCI_COMMAND,
+                                  slot->data, slot->len);
+        }
       }
-      __atomic_store_n(&s_hci_rx_r, r + 1u, __ATOMIC_RELEASE);
+      __atomic_store_n(&s_cmd_rx_r, r + 1u, __ATOMIC_RELEASE);
+    }
+
+    /* 2. Deliver queued HCI ACL packets and pull from EP2 Bulk OUT only while
+     * otg_usb_hci_rx has capacity; otherwise keep EP2 masked so MUSB hardware
+     * NAKs the host instead of dropping acknowledged packets. */
+    bool resume_bulk = drain_hci_acl_to_sink();
+
+    if (__atomic_load_n(&s_configured, __ATOMIC_ACQUIRE) != 0u &&
+        (__atomic_load_n(&s_ep2_rx_pending, __ATOMIC_ACQUIRE) != 0u ||
+         resume_bulk)) {
+      while (otg_usb_hci_rx_can_read_bulk(&s_hci_rx)) {
+        u32 n = 0u;
+        uint16_t mps = 64u;
+        bool got_pkt = false;
+
+        unsigned flags;
+        local_irq_save(flags);
+        spin_acquire(&s_usb_lock);
+        if (__atomic_load_n(&s_configured, __ATOMIC_ACQUIRE) != 0u &&
+            __atomic_load_n(&s_hci_reset_gen, __ATOMIC_ACQUIRE) == cur_gen) {
+          if ((usb_read_rxcsr(s_usb_id, EP_BTH_EVT_ACLOUT) &
+               RXCSRP_RxPktRdy) == 0u) {
+            __atomic_store_n(&s_ep2_rx_pending, 0u, __ATOMIC_RELEASE);
+            usb_set_intr_rxe(s_usb_id, EP_BTH_EVT_ACLOUT);
+            if ((usb_read_rxcsr(s_usb_id, EP_BTH_EVT_ACLOUT) &
+                 RXCSRP_RxPktRdy) != 0u) {
+              usb_clr_intr_rxe(s_usb_id, EP_BTH_EVT_ACLOUT);
+              __atomic_store_n(&s_ep2_rx_pending, 1u, __ATOMIC_RELEASE);
+              mps = otg_usb_combo_bulk_mps(current_bus_speed(s_usb_id));
+              n = usb_g_bulk_read(s_usb_id, EP_BTH_EVT_ACLOUT, s_ep2_task_buf,
+                                  mps, 0);
+              got_pkt = true;
+            }
+          } else {
+            mps = otg_usb_combo_bulk_mps(current_bus_speed(s_usb_id));
+            n = usb_g_bulk_read(s_usb_id, EP_BTH_EVT_ACLOUT, s_ep2_task_buf,
+                                mps, 0);
+            got_pkt = true;
+          }
+        }
+        spin_release(&s_usb_lock);
+        local_irq_restore(flags);
+
+        if (!got_pkt) break;
+        if (__atomic_load_n(&s_hci_reset_gen, __ATOMIC_ACQUIRE) != cur_gen) {
+          break;
+        }
+        if (n > mps) n = mps;
+        if (n > 0u) {
+          (void)otg_usb_hci_rx_push_bulk(&s_hci_rx, s_ep2_task_buf, (size_t)n);
+          (void)drain_hci_acl_to_sink();
+        }
+      }
+      if (!otg_usb_hci_rx_can_read_bulk(&s_hci_rx)) {
+        otg_usb_hci_rx_mark_bulk_paused(&s_hci_rx);
+      }
     }
 
     for (;;) {
@@ -1015,7 +1120,7 @@ h2_pal_result_t otg_jieli_husb_combo_start(
     return H2_PAL_ERR_IO;
   }
 
-  otg_hci_acl_reset(&s_acl_rx);
+  otg_usb_hci_rx_init(&s_hci_rx);
   otg_usb_ecm_rx_reset(&s_ecm_rx);
   tx_state_init(&s_ep1_tx, s_ep1_tx_stage, sizeof(s_ep1_tx_stage), s_ep1_tx_dma,
                 sizeof(s_ep1_tx_dma));
@@ -1025,7 +1130,7 @@ h2_pal_result_t otg_jieli_husb_combo_start(
                 sizeof(s_ep4_tx_dma));
   os_sem_create(&s_usb_rx_sem, 0);
 
-  if (os_task_create(usb_rx_task, NULL, 18, 1024, 0, "otg_usb_rx") !=
+  if (os_task_create(usb_rx_task, NULL, 17, 1024, 0, "otg_usb_rx") !=
       OS_NO_ERR) {
     __atomic_store_n(&s_started, 0u, __ATOMIC_RELEASE);
     return H2_PAL_ERR_NO_MEMORY;

@@ -58,9 +58,95 @@ static void test_le_read_buffer_size_and_passthrough(void) {
   CHECK(!otg_usb_bth_clamp_event(other, sizeof(other), 251u, true));
 }
 
+typedef struct frag_cap {
+  uint8_t pkts[8][OTG_HCI_PACKET_MAX];
+  size_t lens[8];
+  size_t count;
+} frag_cap_t;
+
+static void capture_frag(void* user, const uint8_t* pkt, size_t len) {
+  frag_cap_t* c = (frag_cap_t*)user;
+  if (c->count < 8u && len <= OTG_HCI_PACKET_MAX) {
+    memcpy(c->pkts[c->count], pkt, len);
+    c->lens[c->count] = len;
+  }
+  c->count++;
+}
+
+static void test_classic_acl_fragmentation(void) {
+  /* Classic BR/EDR 3-DH5 ACL packet: 1021-byte payload, Handle=0x0042,
+   * PB=0b10 (first auto-flushable from controller), BC=0b00. */
+  uint8_t big[OTG_HCI_ACL_HEADER_LEN + 1021u];
+  const uint16_t first_hdr = (uint16_t)(0x0042u | 0x2000u);
+  big[0] = (uint8_t)(first_hdr & 0xFFu);
+  big[1] = (uint8_t)(first_hdr >> 8);
+  big[2] = (uint8_t)(1021u & 0xFFu);
+  big[3] = (uint8_t)(1021u >> 8);
+  for (size_t i = 0u; i < 1021u; ++i) {
+    big[4u + i] = (uint8_t)((i * 37u + 13u) & 0xFFu);
+  }
+
+  frag_cap_t cap;
+  memset(&cap, 0, sizeof(cap));
+  CHECK(otg_usb_bth_fragment_acl(big, sizeof(big), OTG_HCI_ACL_PAYLOAD_MAX,
+                                 capture_frag, &cap));
+  /* 1021 = 4 * 254 + 5 -> 5 compliant HCI ACL fragments. */
+  CHECK(cap.count == 5u);
+  uint8_t reassembled[1021u];
+  size_t pos = 0u;
+  for (size_t i = 0u; i < cap.count; ++i) {
+    CHECK(cap.lens[i] >= OTG_HCI_ACL_HEADER_LEN &&
+          cap.lens[i] <= OTG_HCI_PACKET_MAX);
+    const uint16_t hdr = le16(cap.pkts[i]);
+    const uint16_t plen = le16(cap.pkts[i] + 2u);
+    CHECK(cap.lens[i] == OTG_HCI_ACL_HEADER_LEN + plen);
+    CHECK((hdr & 0x0FFFu) == 0x0042u);  /* Handle preserved */
+    CHECK((hdr & 0xC000u) == 0x0000u);  /* BC preserved */
+    if (i == 0u) {
+      CHECK((hdr & 0x3000u) == 0x2000u); /* First keeps PB=0b10 */
+    } else {
+      CHECK((hdr & 0x3000u) == 0x1000u); /* Continuations set PB=0b01 */
+    }
+    memcpy(reassembled + pos, cap.pkts[i] + OTG_HCI_ACL_HEADER_LEN, plen);
+    pos += plen;
+  }
+  CHECK(pos == 1021u);
+  CHECK(memcmp(reassembled, big + 4u, 1021u) == 0);
+
+  /* Continuing packet from controller (PB=0b01) with broadcast BC=0b01, exact
+   * multiple 2 * 254 = 508 bytes -> 2 fragments, both keep PB=0b01 & BC=0b01. */
+  uint8_t cont[OTG_HCI_ACL_HEADER_LEN + 508u];
+  const uint16_t cont_hdr = (uint16_t)(0x0015u | 0x1000u | 0x4000u);
+  cont[0] = (uint8_t)(cont_hdr & 0xFFu);
+  cont[1] = (uint8_t)(cont_hdr >> 8);
+  cont[2] = (uint8_t)(508u & 0xFFu);
+  cont[3] = (uint8_t)(508u >> 8);
+  memset(cont + 4u, 0x5Au, 508u);
+  memset(&cap, 0, sizeof(cap));
+  CHECK(otg_usb_bth_fragment_acl(cont, sizeof(cont), OTG_HCI_ACL_PAYLOAD_MAX,
+                                 capture_frag, &cap));
+  CHECK(cap.count == 2u);
+  CHECK(cap.lens[0] == OTG_HCI_PACKET_MAX && cap.lens[1] == OTG_HCI_PACKET_MAX);
+  CHECK(le16(cap.pkts[0]) == cont_hdr && le16(cap.pkts[1]) == cont_hdr);
+
+  /* Small & zero-length packets pass through unmodified in 1 call. */
+  uint8_t zero[4] = {0x42u, 0x20u, 0x00u, 0x00u};
+  memset(&cap, 0, sizeof(cap));
+  CHECK(otg_usb_bth_fragment_acl(zero, sizeof(zero), OTG_HCI_ACL_PAYLOAD_MAX,
+                                 capture_frag, &cap));
+  CHECK(cap.count == 1u && cap.lens[0] == 4u);
+
+  /* Length mismatch / truncated packets are rejected cleanly. */
+  memset(&cap, 0, sizeof(cap));
+  CHECK(!otg_usb_bth_fragment_acl(big, sizeof(big) - 1u,
+                                  OTG_HCI_ACL_PAYLOAD_MAX, capture_frag, &cap));
+  CHECK(cap.count == 0u);
+}
+
 int main(void) {
   test_read_buffer_size_clamp();
   test_le_read_buffer_size_and_passthrough();
+  test_classic_acl_fragmentation();
   if (failures != 0) {
     fprintf(stderr, "%d check(s) failed\n", failures);
     return EXIT_FAILURE;

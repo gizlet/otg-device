@@ -29,6 +29,10 @@ typedef struct otg_jieli_husb_combo_config {
   uint8_t ecm_mac[6];
   const char* serial;
   const otg_hci_sink_t* hci_sink;
+  /* Optional task-context backpressure probe: when non-NULL and returning
+   * false, otg_usb_rx holds packets and leaves EP2 Bulk OUT NAKing until
+   * downstream HCI queue space opens. */
+  bool (*hci_can_accept)(void* user, otg_hci_type_t type);
   const otg_net_sink_t* net_sink;
   otg_uac_mic_t* mic;
   /* Called from USB EP0 ISR when UAC Alt 1 / Alt 0 changes; MUST be ISR-safe. */

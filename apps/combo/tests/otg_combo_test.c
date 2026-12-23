@@ -1,4 +1,5 @@
 #include "otg_combo.h"
+#include "otg_usb_bth_clamp.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -101,16 +102,25 @@ static h2_pal_result_t net_send(void* user, const uint8_t* frame, size_t len) {
 typedef struct hci_cap {
   int count;
   otg_hci_type_t last_type;
+  size_t total_payload_bytes;
 } hci_cap_t;
 
 static h2_pal_result_t hci_send(void* user, otg_hci_type_t type,
                                 const uint8_t* data, size_t len) {
-  (void)data;
-  (void)len;
   hci_cap_t* c = user;
   c->last_type = type;
   c->count++;
+  if (type == OTG_HCI_ACL && len >= OTG_HCI_ACL_HEADER_LEN) {
+    c->total_payload_bytes += len - OTG_HCI_ACL_HEADER_LEN;
+  }
+  (void)data;
   return H2_PAL_OK;
+}
+
+static void emit_to_controller_sink(void* user, const uint8_t* pkt,
+                                    size_t len) {
+  const otg_hci_sink_t* sink = (const otg_hci_sink_t*)user;
+  sink->receive(sink->user, OTG_HCI_ACL, pkt, len);
 }
 
 typedef struct board_sim {
@@ -156,12 +166,29 @@ int main(void) {
   otg_combo_attach_net(&g_app, &host_net_port, &wifi_net_port, &radio_ctrl,
                        &board_ops);
 
-  /* 1. BT/BLE HCI command + event round-trip. */
+  /* 1. BT/BLE HCI command + Classic 1021-byte ACL fragmentation round-trip. */
   const uint8_t hci_reset[3] = {0x03u, 0x0Cu, 0x00u};
   const otg_hci_sink_t* to_bt = otg_combo_bt_host_sink(&g_app);
+  CHECK(otg_ble_to_controller_free(&g_app.ble) == OTG_BLE_TO_CONTROLLER_DEPTH);
   to_bt->receive(to_bt->user, OTG_HCI_COMMAND, hci_reset, sizeof(hci_reset));
+  CHECK(otg_ble_to_controller_free(&g_app.ble) ==
+        OTG_BLE_TO_CONTROLLER_DEPTH - 1u);
   otg_ble_pump(&g_app.ble);
   CHECK(bt_ctrl.count == 1 && bt_ctrl.last_type == OTG_HCI_COMMAND);
+
+  uint8_t classic_acl[OTG_HCI_ACL_HEADER_LEN + 1021u];
+  classic_acl[0] = 0x40u;
+  classic_acl[1] = 0x20u; /* Handle 0x0040, PB=0b10 */
+  classic_acl[2] = (uint8_t)(1021u & 0xFFu);
+  classic_acl[3] = (uint8_t)(1021u >> 8);
+  memset(classic_acl + 4u, 0xCCu, 1021u);
+  const otg_hci_sink_t* from_bt = otg_combo_bt_controller_sink(&g_app);
+  CHECK(otg_usb_bth_fragment_acl(classic_acl, sizeof(classic_acl),
+                                 OTG_HCI_ACL_PAYLOAD_MAX,
+                                 emit_to_controller_sink, (void*)from_bt));
+  otg_ble_pump(&g_app.ble);
+  CHECK(bt_host.count == 5 && bt_host.last_type == OTG_HCI_ACL &&
+        bt_host.total_payload_bytes == 1021u);
 
   /* 2. Wi-Fi Ethernet frame forwarding + button edge counting + auto LED. */
   uint8_t eth[64];

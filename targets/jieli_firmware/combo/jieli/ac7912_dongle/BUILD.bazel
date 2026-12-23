@@ -77,7 +77,7 @@ jieli_target_task_policy(
         "#C0btctrler 19 768 384",
         "audio_server 16 1024 256",
         "audio_encoder 14 512 64",
-        "otg_usb_rx 18 1024 0",
+        "otg_usb_rx 17 1024 0",
     ],
     tags = ["manual"],
 )

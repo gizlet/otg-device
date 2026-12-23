@@ -30,6 +30,27 @@ extern "C" {
 bool otg_usb_bth_clamp_event(uint8_t* event, size_t len,
                              uint16_t max_acl_payload, bool disable_sco);
 
+typedef void (*otg_usb_bth_acl_frag_cb_t)(void* user, const uint8_t* packet,
+                                          size_t len);
+
+/**
+ * Forward one controller -> host HCI ACL data packet, fragmenting payloads
+ * larger than @p max_payload (such as BR/EDR 1021-byte Classic L2CAP packets)
+ * into spec-compliant HCI ACL continuations (Bluetooth Core Vol 4, Part E,
+ * Section 5.4.2).
+ *
+ * The first emitted fragment preserves the incoming Connection Handle, PB flag
+ * (0b10 first or 0b01 continuation), and BC flag. Every subsequent fragment
+ * keeps the same Connection Handle and BC flag with PB set to 0b01
+ * (continuing fragment).
+ *
+ * Returns true if @p packet was well-formed and emitted (in 1 or more
+ * fragments), or false if malformed or invalid.
+ */
+bool otg_usb_bth_fragment_acl(const uint8_t* packet, size_t len,
+                              uint16_t max_payload,
+                              otg_usb_bth_acl_frag_cb_t emit, void* user);
+
 #ifdef __cplusplus
 }
 #endif

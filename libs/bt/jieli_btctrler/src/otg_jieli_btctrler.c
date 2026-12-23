@@ -31,6 +31,11 @@ static int transport_can_send_now(uint8_t packet_type) {
   return 1;
 }
 
+static void emit_acl_fragment(void* user, const uint8_t* frag, size_t len) {
+  const otg_hci_sink_t* sink = (const otg_hci_sink_t*)user;
+  sink->receive(sink->user, OTG_HCI_ACL, frag, len);
+}
+
 static int transport_send_packet(int packet_type, const u8* packet, int size) {
   if (packet == NULL || size <= 0) return 0;
   const otg_hci_sink_t* sink = __atomic_load_n(&s_sink, __ATOMIC_ACQUIRE);
@@ -40,17 +45,20 @@ static int transport_send_packet(int packet_type, const u8* packet, int size) {
     if ((size_t)size > OTG_HCI_PACKET_MAX) return 0;
     uint8_t event_copy[OTG_HCI_PACKET_MAX];
     memcpy(event_copy, packet, (size_t)size);
-    /* Keep BR/EDR and BLE ACL packets within our shared relay ceiling and
-     * advertise zero SCO credits so btusb never selects an ISO alt setting. */
+    /* Keep host -> controller BR/EDR and BLE ACL packets within our shared
+     * relay ceiling and advertise zero SCO credits so btusb never selects an
+     * ISO alt setting. */
     (void)otg_usb_bth_clamp_event(event_copy, (size_t)size,
                                   OTG_HCI_ACL_PAYLOAD_MAX, true);
     sink->receive(sink->user, OTG_HCI_EVENT, event_copy, (size_t)size);
   } else if (packet_type == (int)OTG_HCI_ACL) {
-    if ((size_t)size < OTG_HCI_ACL_HEADER_LEN ||
-        (size_t)size > OTG_HCI_PACKET_MAX) {
-      return 0;
-    }
-    sink->receive(sink->user, OTG_HCI_ACL, packet, (size_t)size);
+    if ((size_t)size < OTG_HCI_ACL_HEADER_LEN) return 0;
+    /* Classic BR/EDR controllers can deliver ACL payloads up to 1021 bytes;
+     * fragment oversized controller -> host ACL packets into compliant
+     * PB=0b10/0b01 continuations within OTG_HCI_ACL_PAYLOAD_MAX. */
+    (void)otg_usb_bth_fragment_acl(packet, (size_t)size,
+                                   OTG_HCI_ACL_PAYLOAD_MAX, emit_acl_fragment,
+                                   (void*)sink);
   }
   return 0;
 }
