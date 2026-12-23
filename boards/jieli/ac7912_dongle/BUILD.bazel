@@ -1,0 +1,6 @@
+package(default_visibility = ["//visibility:public"])
+
+alias(
+    name = "ac7912_dongle",
+    actual = "//boards/jieli/ac7912_dongle/ac7912",
+)

@@ -1,0 +1,26 @@
+load("@gizos//tools/bazel/firmware:native_component.bzl", "firmware_native_component")
+
+package(default_visibility = ["//visibility:public"])
+
+AC791N_COMPATIBILITY = select({
+    "@gizos//tools/bazel/platforms:ci_graph": [],
+    "@gizos//tools/bazel/platforms:is_ac791n": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+firmware_native_component(
+    name = "jieli_husb_combo",
+    srcs = ["src/otg_jieli_husb_combo.c"],
+    hdrs = ["include/otg_jieli_husb_combo.h"],
+    component_name = "otg_jieli_husb_combo",
+    include_roots = ["libs/usb/jieli_husb_combo/include"],
+    tags = ["manual"],
+    target_compatible_with = AC791N_COMPATIBILITY,
+    deps = [
+        "//libs/audio/uac_mic",
+        "//libs/bt/hci",
+        "//libs/usb/composite",
+        "//libs/wifi/bridge",
+        "@gizos//pal:pal_header_files",
+    ],
+)

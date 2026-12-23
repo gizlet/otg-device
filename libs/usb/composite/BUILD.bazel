@@ -1,0 +1,53 @@
+load("@gizos//tools/bazel/platforms:compatibility.bzl", "HOST_TOOL_COMPATIBILITY")
+load("@gizos//tools/bazel/toolchains:cc_options.bzl", "H2_C11_OPTS", "H2_WARNING_COPTS")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "composite",
+    srcs = [
+        "src/otg_usb_bth_clamp.c",
+        "src/otg_usb_combo_desc.c",
+        "src/otg_usb_ecm_frame.c",
+    ],
+    hdrs = [
+        "include/otg_usb_bth_clamp.h",
+        "include/otg_usb_combo_desc.h",
+        "include/otg_usb_ecm_frame.h",
+    ],
+    conlyopts = H2_C11_OPTS,
+    copts = H2_WARNING_COPTS,
+    includes = ["include"],
+    deps = [
+        "//libs/bt/hci",
+        "@gizos//pal",
+    ],
+)
+
+cc_test(
+    name = "combo_desc_test",
+    srcs = ["tests/otg_usb_combo_desc_test.c"],
+    conlyopts = H2_C11_OPTS,
+    copts = H2_WARNING_COPTS,
+    target_compatible_with = HOST_TOOL_COMPATIBILITY,
+    deps = [":composite"],
+)
+
+cc_test(
+    name = "ecm_frame_test",
+    srcs = ["tests/otg_usb_ecm_frame_test.c"],
+    conlyopts = H2_C11_OPTS,
+    copts = H2_WARNING_COPTS,
+    target_compatible_with = HOST_TOOL_COMPATIBILITY,
+    deps = [":composite"],
+)
+
+cc_test(
+    name = "bth_clamp_test",
+    srcs = ["tests/otg_usb_bth_clamp_test.c"],
+    conlyopts = H2_C11_OPTS,
+    copts = H2_WARNING_COPTS,
+    target_compatible_with = HOST_TOOL_COMPATIBILITY,
+    deps = [":composite"],
+)

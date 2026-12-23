@@ -1,0 +1,6 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "project.mk",
+    "sdk_abi.ld",
+])

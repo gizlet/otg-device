@@ -1,0 +1,42 @@
+load("@gizos//tools/bazel/firmware:native_component.bzl", "firmware_native_component")
+
+package(default_visibility = ["//visibility:public"])
+
+AC791N_COMPATIBILITY = select({
+    "@gizos//tools/bazel/platforms:ci_graph": [],
+    "@gizos//tools/bazel/platforms:is_ac791n": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+exports_files([
+    "include/app_config.h",
+    "include/otg_ac7912_dongle_board.h",
+    "include/otg_ac7912_dongle_pins.h",
+])
+
+firmware_native_component(
+    name = "ac7912",
+    srcs = [
+        "src/board_ac7912_dongle.c",
+        "src/board_ac7912_dongle_btctrler_config.c",
+        "src/board_ac7912_dongle_clock.c",
+    ],
+    hdrs = [
+        "include/app_config.h",
+        "include/otg_ac7912_dongle_board.h",
+        "include/otg_ac7912_dongle_pins.h",
+    ],
+    component_name = "otg_board_ac7912_dongle",
+    include_roots = [
+        "boards/jieli/ac7912_dongle/ac7912/include",
+    ],
+    tags = ["manual"],
+    target_compatible_with = AC791N_COMPATIBILITY,
+    deps = [
+        "@gizos//libs/runtime:runtime_header_files",
+        "@gizos//libs/sync/atomic",
+        "@gizos//native_component_src/jieli/wl82/h2_pal_core",
+        "@gizos//native_component_src/jieli/wl82/h2_pal_unsupported",
+        "@gizos//pal:pal_header_files",
+    ],
+)

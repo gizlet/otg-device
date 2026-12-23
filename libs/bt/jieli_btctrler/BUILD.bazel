@@ -1,0 +1,24 @@
+load("@gizos//tools/bazel/firmware:native_component.bzl", "firmware_native_component")
+
+package(default_visibility = ["//visibility:public"])
+
+AC791N_COMPATIBILITY = select({
+    "@gizos//tools/bazel/platforms:ci_graph": [],
+    "@gizos//tools/bazel/platforms:is_ac791n": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+firmware_native_component(
+    name = "jieli_btctrler",
+    srcs = ["src/otg_jieli_btctrler.c"],
+    hdrs = ["include/otg_jieli_btctrler.h"],
+    component_name = "otg_jieli_btctrler",
+    include_roots = ["libs/bt/jieli_btctrler/include"],
+    tags = ["manual"],
+    target_compatible_with = AC791N_COMPATIBILITY,
+    deps = [
+        "//libs/bt/hci",
+        "//libs/usb/composite",
+        "@gizos//pal:pal_header_files",
+    ],
+)
